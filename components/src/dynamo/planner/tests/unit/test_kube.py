@@ -333,16 +333,34 @@ def test_update_graph_replicas_calls_update_service_replicas(k8s_api, mock_custo
 
 
 def test_update_dgd_replicas_directly(k8s_api, mock_custom_api):
-    """The strict DGD path never probes or writes a convention-named DGDSA."""
-    component = {"name": "test-component", "type": "prefill", "replicas": 0}
+    """The strict DGD path applies one field and never writes a DGDSA.
+
+    The body carries the component's name and replica count only, so a pod
+    template holding "<", ">", "&" or non-ASCII text cannot affect the write.
+    """
+    component = {
+        "name": "test-component",
+        "type": "prefill",
+        "replicas": 0,
+        "podTemplate": {
+            "spec": {
+                "containers": [
+                    {
+                        "name": "main",
+                        "command": ["bash", "-c", "tr , '\\n' < /in > /out && café"],
+                    }
+                ]
+            }
+        },
+    }
     mock_custom_api.get_namespaced_custom_object.return_value = {
         "metadata": {"name": "test-deployment", "resourceVersion": "42"},
-        "spec": {"components": [component]},
+        "spec": {"components": [{"name": "Frontend", "type": "frontend"}, component]},
     }
-    mock_custom_api.patch_namespaced_custom_object.return_value = None
 
     k8s_api.update_dgd_replicas_directly("test-deployment", "test-component", 1)
 
+    mock_custom_api.patch_namespaced_custom_object_scale.assert_not_called()
     mock_custom_api.patch_namespaced_custom_object.assert_not_called()
     mock_custom_api.api_client.call_api.assert_called_once_with(
         "/apis/{group}/{version}/namespaces/{namespace}/{plural}/{name}",
@@ -354,28 +372,17 @@ def test_update_dgd_replicas_directly(k8s_api, mock_custom_api):
             "plural": "dynamographdeployments",
             "name": "test-deployment",
         },
-        [],
+        [("fieldManager", "dynamo-planner"), ("force", "true")],
         {
             "Accept": "application/json",
-            "Content-Type": "application/json-patch+json",
+            "Content-Type": "application/apply-patch+yaml",
         },
-        body=[
-            {
-                "op": "test",
-                "path": "/metadata/resourceVersion",
-                "value": "42",
-            },
-            {
-                "op": "test",
-                "path": "/spec/components/0",
-                "value": component,
-            },
-            {
-                "op": "add",
-                "path": "/spec/components/0/replicas",
-                "value": 1,
-            },
-        ],
+        body={
+            "apiVersion": "nvidia.com/v1beta1",
+            "kind": "DynamoGraphDeployment",
+            "metadata": {"name": "test-deployment"},
+            "spec": {"components": [{"name": "test-component", "replicas": 1}]},
+        },
         response_type="object",
         auth_settings=["BearerToken"],
         _return_http_data_only=True,

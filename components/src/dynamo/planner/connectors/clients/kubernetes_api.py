@@ -312,15 +312,21 @@ class KubernetesAPI:
         ``scalingAdapter``. It deliberately ignores any convention-named stray
         DGDSA so preflight and execution use the same replica authority. A
         second DGD read closes the connector-to-client preflight window, while
-        the JSON Patch ``resourceVersion`` test fences changes between that
-        read and the write.
+        the JSON Patch ``uid`` and ``generation`` tests fence spec changes
+        between that read and the write. Status and metadata writes leave
+        ``generation`` unchanged, so they do not reject the patch.
         """
         deployment = self.get_graph_deployment(graph_deployment_name)
         metadata = deployment.get("metadata", {}) or {}
-        resource_version = metadata.get("resourceVersion")
-        if not isinstance(resource_version, str) or not resource_version:
+        uid = metadata.get("uid")
+        if not isinstance(uid, str) or not uid:
             raise ValueError(
-                f"DGD {graph_deployment_name!r} metadata.resourceVersion is unavailable"
+                f"DGD {graph_deployment_name!r} metadata.uid is unavailable"
+            )
+        generation = metadata.get("generation")
+        if isinstance(generation, bool) or not isinstance(generation, int):
+            raise ValueError(
+                f"DGD {graph_deployment_name!r} metadata.generation is unavailable"
             )
 
         components = self._dgd_components(deployment, graph_deployment_name)
@@ -337,11 +343,8 @@ class KubernetesAPI:
             )
 
         patch: list[dict[str, object]] = [
-            {
-                "op": "test",
-                "path": "/metadata/resourceVersion",
-                "value": resource_version,
-            },
+            {"op": "test", "path": "/metadata/uid", "value": uid},
+            {"op": "test", "path": "/metadata/generation", "value": generation},
             {
                 "op": "add",
                 "path": f"/spec/components/{index}/replicas",

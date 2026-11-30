@@ -336,7 +336,12 @@ def test_update_dgd_replicas_directly(k8s_api, mock_custom_api):
     """The strict DGD path never probes or writes a convention-named DGDSA."""
     component = {"name": "test-component", "type": "prefill", "replicas": 0}
     mock_custom_api.get_namespaced_custom_object.return_value = {
-        "metadata": {"name": "test-deployment", "resourceVersion": "42"},
+        "metadata": {
+            "name": "test-deployment",
+            "uid": "dgd-uid",
+            "generation": 7,
+            "resourceVersion": "42",
+        },
         "spec": {"components": [component]},
     }
     mock_custom_api.patch_namespaced_custom_object.return_value = None
@@ -360,11 +365,8 @@ def test_update_dgd_replicas_directly(k8s_api, mock_custom_api):
             "Content-Type": "application/json-patch+json",
         },
         body=[
-            {
-                "op": "test",
-                "path": "/metadata/resourceVersion",
-                "value": "42",
-            },
+            {"op": "test", "path": "/metadata/uid", "value": "dgd-uid"},
+            {"op": "test", "path": "/metadata/generation", "value": 7},
             {
                 "op": "add",
                 "path": "/spec/components/0/replicas",
@@ -409,7 +411,7 @@ def test_update_dgd_replicas_directly_never_tests_component_content(
         },
     }
     mock_custom_api.get_namespaced_custom_object.return_value = {
-        "metadata": {"name": "test-deployment", "resourceVersion": "42"},
+        "metadata": {"name": "test-deployment", "uid": "dgd-uid", "generation": 7},
         "spec": {"components": [{"name": "Frontend", "type": "frontend"}, component]},
     }
 
@@ -417,9 +419,35 @@ def test_update_dgd_replicas_directly_never_tests_component_content(
 
     patch_body = mock_custom_api.api_client.call_api.call_args.kwargs["body"]
     assert patch_body == [
-        {"op": "test", "path": "/metadata/resourceVersion", "value": "42"},
+        {"op": "test", "path": "/metadata/uid", "value": "dgd-uid"},
+        {"op": "test", "path": "/metadata/generation", "value": 7},
         {"op": "add", "path": "/spec/components/1/replicas", "value": 2},
     ]
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"name": "test-deployment", "generation": 7},
+        {"name": "test-deployment", "uid": "", "generation": 7},
+        {"name": "test-deployment", "uid": "dgd-uid"},
+        {"name": "test-deployment", "uid": "dgd-uid", "generation": "7"},
+        {"name": "test-deployment", "uid": "dgd-uid", "generation": True},
+    ],
+)
+def test_update_dgd_replicas_directly_requires_uid_and_generation(
+    k8s_api, mock_custom_api, metadata
+):
+    """Without both identity fields there is no fence, so nothing is written."""
+    mock_custom_api.get_namespaced_custom_object.return_value = {
+        "metadata": metadata,
+        "spec": {"components": [{"name": "prefill", "type": "prefill"}]},
+    }
+
+    with pytest.raises(ValueError):
+        k8s_api.update_dgd_replicas_directly("test-deployment", "prefill", 2)
+
+    mock_custom_api.api_client.call_api.assert_not_called()
 
 
 def test_update_dgd_replicas_directly_rejects_scaling_adapter_opt_in(
@@ -427,7 +455,7 @@ def test_update_dgd_replicas_directly_rejects_scaling_adapter_opt_in(
 ):
     """A DGDSA opt-in after connector preflight must retry via new authority."""
     mock_custom_api.get_namespaced_custom_object.return_value = {
-        "metadata": {"name": "test-deployment", "resourceVersion": "43"},
+        "metadata": {"name": "test-deployment", "uid": "dgd-uid", "generation": 8},
         "spec": {
             "components": [
                 {

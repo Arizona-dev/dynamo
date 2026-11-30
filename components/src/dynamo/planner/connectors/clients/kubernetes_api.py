@@ -312,7 +312,8 @@ class KubernetesAPI:
         ``scalingAdapter``. It deliberately ignores any convention-named stray
         DGDSA so preflight and execution use the same replica authority. A
         second DGD read closes the connector-to-client preflight window, while
-        the JSON Patch tests fence changes between that read and the write.
+        the JSON Patch ``resourceVersion`` test fences changes between that
+        read and the write.
         """
         deployment = self.get_graph_deployment(graph_deployment_name)
         metadata = deployment.get("metadata", {}) or {}
@@ -340,15 +341,6 @@ class KubernetesAPI:
                 "op": "test",
                 "path": "/metadata/resourceVersion",
                 "value": resource_version,
-            },
-            {
-                # Testing the complete component is how JSON Patch represents
-                # the important negative precondition: scalingAdapter is still
-                # absent. A concurrent opt-in changes both this value and the
-                # DGD resourceVersion, so the API server rejects the write.
-                "op": "test",
-                "path": f"/spec/components/{index}",
-                "value": copy.deepcopy(component),
             },
             {
                 "op": "add",

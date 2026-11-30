@@ -366,11 +366,6 @@ def test_update_dgd_replicas_directly(k8s_api, mock_custom_api):
                 "value": "42",
             },
             {
-                "op": "test",
-                "path": "/spec/components/0",
-                "value": component,
-            },
-            {
                 "op": "add",
                 "path": "/spec/components/0/replicas",
                 "value": 1,
@@ -381,6 +376,50 @@ def test_update_dgd_replicas_directly(k8s_api, mock_custom_api):
         _return_http_data_only=True,
         collection_formats={},
     )
+
+
+def test_update_dgd_replicas_directly_never_tests_component_content(
+    k8s_api, mock_custom_api
+):
+    """The fence must not depend on how the API server encodes user strings.
+
+    The API server compares a JSON Patch test value with its own encoding of
+    the object, which escapes "<", ">" and "&" and keeps non-ASCII text as
+    UTF-8, while the Python client does the opposite. A test on the component
+    value can therefore never match a pod template that holds such a
+    character, and the write fails with 422 every time.
+    """
+    component = {
+        "name": "prefill",
+        "type": "prefill",
+        "replicas": 1,
+        "podTemplate": {
+            "spec": {
+                "containers": [
+                    {
+                        "name": "main",
+                        "command": [
+                            "bash",
+                            "-c",
+                            "grep -F -f <(tr , '\\n' < /in) > /out && echo café",
+                        ],
+                    }
+                ]
+            }
+        },
+    }
+    mock_custom_api.get_namespaced_custom_object.return_value = {
+        "metadata": {"name": "test-deployment", "resourceVersion": "42"},
+        "spec": {"components": [{"name": "Frontend", "type": "frontend"}, component]},
+    }
+
+    k8s_api.update_dgd_replicas_directly("test-deployment", "prefill", 2)
+
+    patch_body = mock_custom_api.api_client.call_api.call_args.kwargs["body"]
+    assert patch_body == [
+        {"op": "test", "path": "/metadata/resourceVersion", "value": "42"},
+        {"op": "add", "path": "/spec/components/1/replicas", "value": 2},
+    ]
 
 
 def test_update_dgd_replicas_directly_rejects_scaling_adapter_opt_in(
